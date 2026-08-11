@@ -68,6 +68,7 @@ npm run leetcode leetcode/strings/longest-substring-without-repeating.ts
 
 | File | Problem | Technique |
 |------|---------|-----------|
+| `17-letter-combinations-in-phone.py` | [17. Letter Combinations In Phone](https://leetcode.com/problems/letter-combinations-in-phone/) | TBD |
 | `205_isomorphic_strings.py` | [205. Isomorphic Strings](https://leetcode.com/problems/isomorphic-strings/) | Bidirectional Hash Maps |
 | `58_lenght_of_last_word.py` | [58. Length of Last Word](https://leetcode.com/problems/length-of-last-word/) | Reverse Scan |
 | `binary-search.ts` | Binary Search | Binary Search |
