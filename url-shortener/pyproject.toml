@@ -1,0 +1,14 @@
+[project]
+name = "url-shortener"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "alembic>=1.17,<2",
+    "fastapi[standard]>=0.165.0",
+    "psycopg[binary]>=3.2,<4",
+    "python-dotenv>=1.2,<2",
+    "sqlalchemy>=2.0,<3",
+]
+
+[tool.fastapi]
+entrypoint = "main:app"

@@ -1,0 +1,194 @@
+# URL shortener
+
+Projeto de estudo em Python com FastAPI e separação entre domínio, aplicação e
+infraestrutura.
+
+## Instalação e banco de dados
+
+Requer Python 3.14 ou superior, uv e Docker com Compose. A API roda localmente e
+o PostgreSQL 17 roda no Docker.
+
+```sh
+cp .env.example .env
+uv sync
+docker compose up -d --wait postgres
+uv run alembic upgrade head
+uv run fastapi dev
+```
+
+O Compose usa um volume nomeado para preservar os dados e publica o PostgreSQL
+em `127.0.0.1:5433` (porta interna `5432`). API e Alembic carregam o `.env`;
+variáveis já exportadas no ambiente têm precedência. Os valores de desenvolvimento são:
+
+| Variável | Padrão |
+| --- | --- |
+| `POSTGRES_HOST` | `localhost` |
+| `POSTGRES_PORT` | `5433` |
+| `POSTGRES_DB` | `url_shortener` |
+| `POSTGRES_USER` | `url_shortener` |
+| `POSTGRES_PASSWORD` | `url_shortener` |
+| `SNOWFLAKE_WORKER_ID` | `0` |
+
+Opcionalmente, `DATABASE_URL` sobrescreve a conexão da API e do Alembic; aceita
+`postgresql://` ou `postgresql+psycopg://`. Ela não altera a configuração do
+container. Ao mudar usuário, senha ou banco do Compose, mantenha essa URL
+compatível. As variáveis de inicialização do PostgreSQL só se aplicam a volumes
+novos; editar o `.env` não altera usuários e bancos de um volume existente.
+
+Para parar o banco preservando o volume:
+
+```sh
+docker compose down
+```
+
+## Testar as rotas
+
+```sh
+curl -i -X POST http://127.0.0.1:8000/short \
+  -H 'Content-Type: application/json' \
+  -d '{"original_url":"https://example.com/path"}'
+```
+
+A rota responde com HTTP `201` e um JSON com `id`, `original_url` e `short_code`.
+URLs inválidas retornam `422`. A documentação interativa fica em
+http://127.0.0.1:8000/docs.
+
+Os links são salvos no PostgreSQL e sobrevivem a reinícios da API. O gerador
+Snowflake é reutilizado entre requisições no mesmo processo. Use um único processo
+com `SNOWFLAKE_WORKER_ID=0` para desenvolvimento local; processos adicionais
+precisam de IDs exclusivos. Ainda não existe rota de redirecionamento.
+
+```sh
+curl -i http://127.0.0.1:8000/health
+```
+
+`GET /health` consulta o banco com `SELECT 1`: retorna `200` com
+`{"status":"ok","database":"up"}` ou `503` com o erro padronizado
+`DATABASE_UNAVAILABLE`. O healthcheck do container também
+executa `SELECT 1` via `psql`. Essas consultas verificam acesso ao banco; não
+verificam se as migrações foram aplicadas.
+
+## Tratamento de erros
+
+Os handlers globais em `presentation/exception_handlers.py` cobrem erros da rota,
+das dependências e da validação do request. O retorno tem o formato:
+
+```json
+{
+  "detail": {
+    "code": "DATABASE_UNAVAILABLE",
+    "message": "Banco de dados temporariamente indisponível."
+  }
+}
+```
+
+| Situação | HTTP | Código |
+| --- | --- | --- |
+| Request inválido ou JSON malformado | 422 | `VALIDATION_ERROR` |
+| Conexão indisponível ou pool esgotado | 503 | `DATABASE_UNAVAILABLE` |
+| Relógio do gerador Snowflake voltou | 503 | `ID_GENERATION_UNAVAILABLE` |
+| Outras falhas do repositório | 500 | `STORAGE_ERROR` |
+| Erro inesperado, inclusive resposta inválida | 500 | `INTERNAL_ERROR` |
+| Erro HTTP, como rota inexistente | Status original | `HTTP_404`, `HTTP_405`, etc. |
+
+Erros `422` incluem `detail.details`, uma lista com `location`, `code` e `message`
+dos campos inválidos. O retorno não inclui o input, o body completo nem o `ctx`
+do Pydantic. Status e headers de exceções HTTP são preservados, inclusive `Allow`,
+`WWW-Authenticate` e `Retry-After`. Exceções HTTP `4xx` também podem definir um
+`detail` com `code` e `message` públicos.
+
+Falhas internas têm mensagens públicas fixas; traceback e causa original ficam
+nos logs do servidor. O repositório traduz erros do SQLAlchemy para exceções em
+`domain/exceptions.py`. Violações de unicidade de códigos gerados internamente
+são falhas do servidor (`500`), sem tratá-las como indisponibilidade do banco.
+Os esquemas de erro estão documentados no OpenAPI em `/docs`.
+
+Ao testar o fallback para erros inesperados, use
+`TestClient(app, raise_server_exceptions=False)` para inspecionar o JSON `500`;
+o Starlette relança essas exceções depois de enviar a resposta.
+
+Decisão: [ADR 0004](docs/adr/0004-standardized-exception-handling.md).
+
+## Migrações e testes
+
+O esquema é gerenciado pelo Alembic; a API não cria tabelas automaticamente.
+A migração inicial cria `links` com UUID como chave primária, URL original em
+texto e `short_code` de até 11 caracteres com unicidade sensível a maiúsculas.
+O repositório usa SQLAlchemy com psycopg 3, uma sessão por operação e rollback
+automático em caso de falha.
+
+```sh
+uv run alembic current
+uv run alembic revision --autogenerate -m "describe change"
+uv run alembic upgrade head
+uv run alembic check
+```
+
+Revise as migrações geradas antes de aplicá-las. `uv run alembic downgrade -1`
+reverte a última migração; reverter a inicial remove a tabela de links.
+
+Testes isolados, sem precisar de banco:
+
+```sh
+uv run python -m unittest discover -s tests -v
+```
+
+Para executar também os testes de integração com PostgreSQL:
+
+```sh
+TEST_DATABASE_URL=postgresql+psycopg://url_shortener:url_shortener@localhost:5433/url_shortener \
+  uv run python -m unittest discover -s tests -v
+```
+
+Os testes de integração criam e removem um schema exclusivo, sem alterar as
+tabelas da aplicação. Precisam de permissão para criar schemas e validam
+persistência, unicidade, rollback, migrações de ida/volta e as rotas reais.
+
+## Geração de short_code
+
+`CreateLinkUseCase` recebe um repositório e um gerador de IDs por injeção.
+O gerador Snowflake combina timestamp, worker e sequência; o caso de uso converte
+o inteiro completo para Base62, salva o link e o retorna. O UUID da entidade
+continua sendo gerado independentemente.
+
+```python
+from application.use_cases.create_link import CreateLinkUseCase
+from domain.value_objects.url import URL
+from infrastructure.id_generators.snowflake import SnowflakeIdGenerator
+from infrastructure.repositories.in_memory_link_repository import InMemoryLinkRepository
+
+# Crie uma vez por processo e reutilize o gerador entre chamadas.
+repository = InMemoryLinkRepository()
+generator = SnowflakeIdGenerator(worker_id=0)
+use_case = CreateLinkUseCase(repository, generator)
+link = use_case.execute(URL("https://example.com"))
+print(link.short_code)
+```
+
+- Cada processo gerador precisa de um `worker_id` exclusivo entre 0 e 1023,
+  inclusive quando há vários workers do Uvicorn. O exemplo com `0` pressupõe
+  um único processo. Não crie um gerador novo por requisição.
+- Todos os geradores devem usar a mesma epoch fixa: 2025-01-01 UTC por padrão.
+  Não altere a epoch depois de começar a gerar códigos.
+- O gerador suporta até 4096 IDs por milissegundo por worker pelo formato;
+  isso não representa uma medição de desempenho da implementação em Python.
+  Ao esgotar a sequência, aguarda o próximo milissegundo.
+- Relógio voltando gera `ClockMovedBackwardsError`. A geração pode continuar
+  quando o relógio alcançar o último timestamp utilizado.
+- O estado fica em memória. Ao reiniciar ou reutilizar um worker, garanta que
+  o relógio esteja estritamente à frente de todos os timestamps usados pelo
+  dono anterior. Alocação de workers, leases e persistência desse limite devem
+  ser resolvidos na implantação; esta implementação não os oferece.
+- Os códigos têm até 11 caracteres, distinguem maiúsculas de minúsculas e não
+  devem ser truncados. Base62 é reversível e não torna os IDs imprevisíveis.
+- Um repositório persistente deve garantir `UNIQUE(short_code)`, com comparação
+  sensível a maiúsculas/minúsculas. Duplicatas indicam um problema de configuração
+  de workers ou relógio e devem ser investigadas.
+
+Decisões arquiteturais: [ADR 0001](docs/adr/0001-snowflake-short-codes.md),
+[ADR 0002](docs/adr/0002-in-memory-link-repository.md) e
+[ADR 0003](docs/adr/0003-postgresql-sqlalchemy-alembic.md).
+
+Referências: [SQLAlchemy — sessões](https://docs.sqlalchemy.org/en/20/orm/session_basics.html),
+[Alembic — migrações](https://alembic.sqlalchemy.org/en/latest/tutorial.html) e
+[imagem oficial do PostgreSQL](https://hub.docker.com/_/postgres).
