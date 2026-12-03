@@ -1,6 +1,14 @@
+from typing import Protocol
+
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+
+class DatabaseHealthChecker(Protocol):
+    async def is_healthy(self) -> bool:
+        """Check whether the database can execute a query."""
+        ...
 
 
 class SqlAlchemyDatabaseHealthChecker:

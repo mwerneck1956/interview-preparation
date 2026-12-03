@@ -10,10 +10,9 @@ from sqlalchemy.exc import (
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from domain.entities.link import Link
-from domain.exceptions import DatabaseUnavailableError, LinkRepositoryError
-from domain.value_objects.short_code import ShortCode
-from infrastructure.repositories.postgres_link_repository import PostgresLinkRepository
+from common.exceptions import DatabaseUnavailableError, LinkRepositoryError
+from shortener.repository import PostgresLinkRepository
+from shortener.schemas import Link
 
 
 class DriverFailure(Exception):
@@ -96,7 +95,7 @@ class RepositoryErrorTests(unittest.IsolatedAsyncioTestCase):
                 repository = PostgresLinkRepository(factory)
 
                 with self.assertRaises(expected_type) as raised:
-                    await repository.get_original_url(ShortCode("abc"))
+                    await repository.get_original_url("abc")
 
                 self.assertIs(type(raised.exception), expected_type)
                 self.assertIs(raised.exception.__cause__, error)

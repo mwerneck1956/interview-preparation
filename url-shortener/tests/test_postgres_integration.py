@@ -11,22 +11,20 @@ from sqlalchemy import inspect, make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from domain.entities.link import Link
-from domain.repositories.link_repository import LinkRepositoryError
-from domain.value_objects.short_code import ShortCode
-from domain.value_objects.url import URL
-from infrastructure.database.health import SqlAlchemyDatabaseHealthChecker
-from infrastructure.id_generators.snowflake import (
-    DEFAULT_EPOCH_MS,
-    SnowflakeIdGenerator,
-)
-from infrastructure.repositories.postgres_link_repository import PostgresLinkRepository
+from common.exceptions import LinkRepositoryError
+from health.dependencies import get_database_health_checker
+from health.services import SqlAlchemyDatabaseHealthChecker
 from main import app
-from presentation.dependencies import (
-    get_database_health_checker,
+from shortener.dependencies import (
     get_id_generator,
     get_link_repository,
 )
+from shortener.id_generator import (
+    DEFAULT_EPOCH_MS,
+    SnowflakeIdGenerator,
+)
+from shortener.repository import PostgresLinkRepository
+from shortener.schemas import Link
 
 
 @unittest.skipUnless(
@@ -75,14 +73,14 @@ class PostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_code_returns_none(self) -> None:
         self.assertIsNone(await self.repository.get_by_short_code("missing"))
-        self.assertIsNone(await self.repository.get_original_url(ShortCode("missing")))
+        self.assertIsNone(await self.repository.get_original_url("missing"))
 
     async def test_original_url_is_looked_up_using_the_short_code_value(self) -> None:
         link = Link(original_url="https://example.com/path?q=1", short_code="abc")
         await self.repository.save(link)
         self.assertEqual(
-            await self.repository.get_original_url(ShortCode("abc")),
-            URL(link.original_url),
+            await self.repository.get_original_url("abc"),
+            link.original_url,
         )
 
     async def test_duplicate_code_rolls_back_without_overwriting_original(self) -> None:

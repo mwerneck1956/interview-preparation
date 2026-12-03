@@ -1,13 +1,13 @@
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from infrastructure.database.session import dispose_engine
+from database.session import dispose_engine
 from main import app
 
 
 class DatabaseSessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_dispose_does_not_create_an_unused_engine(self) -> None:
-        with patch("infrastructure.database.session.get_engine") as factory:
+        with patch("database.session.get_engine") as factory:
             factory.cache_info.return_value.currsize = 0
             await dispose_engine()
             factory.assert_not_called()
@@ -22,7 +22,7 @@ class DatabaseSessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_cached_engine_disposal_is_awaited(self) -> None:
         engine = MagicMock()
         engine.dispose = AsyncMock()
-        with patch("infrastructure.database.session.get_engine") as factory:
+        with patch("database.session.get_engine") as factory:
             factory.cache_info.return_value.currsize = 1
             factory.return_value = engine
             await dispose_engine()

@@ -3,13 +3,13 @@ from uuid import UUID
 
 from httpx import ASGITransport, AsyncClient
 
-from infrastructure.id_generators.snowflake import (
+from main import app
+from shortener.dependencies import get_id_generator, get_link_repository
+from shortener.id_generator import (
     DEFAULT_EPOCH_MS,
     SnowflakeIdGenerator,
 )
-from infrastructure.repositories.in_memory_link_repository import InMemoryLinkRepository
-from main import app
-from presentation.dependencies import get_id_generator, get_link_repository
+from shortener.in_memory_repository import InMemoryLinkRepository
 
 
 class CreateLinkRouteTests(unittest.IsolatedAsyncioTestCase):
@@ -45,6 +45,21 @@ class CreateLinkRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["detail"]["code"], "HTTP_404")
         self.assertNotIn("location", response.headers)
+
+    async def test_original_url_is_preserved_without_normalization(self) -> None:
+        original_url = "https://Example.com/path%2Ffile?q=some%20value#section"
+        created = await self.client.post("/short", json={"original_url": original_url})
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["original_url"], original_url)
+        code = created.json()["short_code"]
+        redirect = await self.client.get(f"/get_original_url/{code}")
+        self.assertEqual(redirect.status_code, 302)
+        self.assertEqual(redirect.headers["location"], original_url)
+
+    async def test_root_response_is_preserved(self) -> None:
+        response = await self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"message": "Hello World"})
 
     async def test_creates_and_persists_link(self) -> None:
         response = await self.client.post(

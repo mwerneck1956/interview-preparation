@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from infrastructure.database.config import get_database_url
+from database.config import get_database_url
 
 
 class DatabaseConfigTests(unittest.TestCase):

@@ -1,14 +1,13 @@
+from typing import Protocol
+
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from domain.entities.link import Link
-from domain.exceptions import DatabaseUnavailableError, LinkRepositoryError
-from domain.repositories.link_repository import LinkRepository
-from domain.value_objects.short_code import ShortCode
-from domain.value_objects.url import URL
-from infrastructure.database.models import LinkModel
+from common.exceptions import DatabaseUnavailableError, LinkRepositoryError
+from shortener.models import LinkModel
+from shortener.schemas import Link
 
 
 def _translate_error(error: SQLAlchemyError, message: str) -> LinkRepositoryError:
@@ -29,7 +28,17 @@ def _translate_error(error: SQLAlchemyError, message: str) -> LinkRepositoryErro
     return LinkRepositoryError(message)
 
 
-class PostgresLinkRepository(LinkRepository):
+class LinkRepository(Protocol):
+    async def save(self, link: Link) -> None:
+        """Persist a new link without overwriting an existing short code."""
+        ...
+
+    async def get_original_url(self, short_code: str) -> str | None:
+        """Find the original URL, or return None for an unknown short code."""
+        ...
+
+
+class PostgresLinkRepository:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
@@ -47,19 +56,14 @@ class PostgresLinkRepository(LinkRepository):
         except SQLAlchemyError as error:
             raise _translate_error(error, "Unable to save link") from error
 
-    async def get_original_url(self, short_code: ShortCode) -> URL | None:
+    async def get_original_url(self, short_code: str) -> str | None:
         try:
             async with self._session_factory() as session:
-                original_url = await session.scalar(
+                return await session.scalar(
                     select(LinkModel.original_url).where(
-                        LinkModel.short_code == str(short_code)
+                        LinkModel.short_code == short_code
                     )
                 )
-                if original_url is None:
-                    return None
-
-                return URL(original_url)
-
         except SQLAlchemyError as error:
             raise _translate_error(error, "Unable to retrieve link") from error
 

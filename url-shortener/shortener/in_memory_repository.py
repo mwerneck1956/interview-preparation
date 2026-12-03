@@ -1,12 +1,9 @@
 from threading import Lock
 
-from domain.entities.link import Link
-from domain.repositories.link_repository import LinkRepository
-from domain.value_objects.short_code import ShortCode
-from domain.value_objects.url import URL
+from shortener.schemas import Link
 
 
-class InMemoryLinkRepository(LinkRepository):
+class InMemoryLinkRepository:
     def __init__(self) -> None:
         self._links: dict[str, Link] = {}
         self._lock = Lock()
@@ -21,6 +18,6 @@ class InMemoryLinkRepository(LinkRepository):
         with self._lock:
             return self._links.get(short_code)
 
-    async def get_original_url(self, short_code: ShortCode) -> URL | None:
-        link = await self.get_by_short_code(str(short_code))
-        return URL(link.original_url) if link is not None else None
+    async def get_original_url(self, short_code: str) -> str | None:
+        link = await self.get_by_short_code(short_code)
+        return link.original_url if link is not None else None

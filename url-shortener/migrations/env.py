@@ -5,8 +5,9 @@ from alembic import context
 from sqlalchemy import Connection, pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from infrastructure.database.config import get_database_url
-from infrastructure.database.models import Base
+from database.base import Base
+from database.config import get_database_url
+from shortener import models  # noqa: F401 -- register tables on Base.metadata
 
 config = context.config
 if config.config_file_name is not None:

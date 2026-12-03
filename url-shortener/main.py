@@ -3,12 +3,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from domain.exceptions import DatabaseUnavailableError
-from infrastructure.database.session import dispose_engine
-from presentation.dependencies import DatabaseHealthCheckerDep
-from presentation.exception_handlers import register_exception_handlers
-from presentation.http.routers.shortener import router as shortener_router
-from presentation.schema import ErrorResponse
+from common.exception_handlers import register_exception_handlers
+from common.schemas import ErrorResponse
+from database.session import dispose_engine
+from health.router import router as health_router
+from shortener.router import router as shortener_router
 
 
 @asynccontextmanager
@@ -29,16 +28,10 @@ app = FastAPI(
 )
 
 app.include_router(shortener_router)
+app.include_router(health_router)
 register_exception_handlers(app)
 
 
 @app.get("/")
 async def root() -> dict[str, str]:
     return {"message": "Hello World"}
-
-
-@app.get("/health")
-async def health(checker: DatabaseHealthCheckerDep) -> dict[str, str]:
-    if not await checker.is_healthy():
-        raise DatabaseUnavailableError("Database health query failed")
-    return {"status": "ok", "database": "up"}

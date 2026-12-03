@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from infrastructure.database.config import get_database_url
+from database.config import get_database_url
 
 
 @lru_cache

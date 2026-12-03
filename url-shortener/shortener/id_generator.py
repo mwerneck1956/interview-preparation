@@ -1,8 +1,9 @@
 from collections.abc import Callable
 from threading import Lock
 from time import sleep, time_ns
+from typing import Protocol
 
-from domain.exceptions import IdGenerationUnavailableError
+from common.exceptions import IdGenerationUnavailableError
 
 # 2025-01-01T00:00:00Z. All generators must use the same epoch.
 DEFAULT_EPOCH_MS = 1735689600000
@@ -11,6 +12,12 @@ WORKER_BITS = 10
 SEQUENCE_BITS = 12
 MAX_WORKER_ID = (1 << WORKER_BITS) - 1
 MAX_SEQUENCE = (1 << SEQUENCE_BITS) - 1
+
+
+class IdGenerator(Protocol):
+    def next_id(self) -> int:
+        """Return a unique, non-negative integer."""
+        ...
 
 
 class ClockMovedBackwardsError(IdGenerationUnavailableError):

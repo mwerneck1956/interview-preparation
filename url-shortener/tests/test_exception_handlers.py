@@ -7,19 +7,19 @@ from fastapi.exceptions import ResponseValidationError
 from fastapi.testclient import TestClient
 from httpx import Response
 
-from application.use_cases.create_link import CreateLinkUseCase
-from domain.exceptions import DatabaseUnavailableError, LinkRepositoryError
-from infrastructure.id_generators.snowflake import ClockMovedBackwardsError
+from common.exception_handlers import register_exception_handlers
+from common.exceptions import DatabaseUnavailableError, LinkRepositoryError
 from main import app
-from presentation.dependencies import get_create_link_use_case
-from presentation.exception_handlers import register_exception_handlers
+from shortener.dependencies import get_shortener_service
+from shortener.id_generator import ClockMovedBackwardsError
+from shortener.services import ShortenerService
 
-LOGGER = "presentation.exception_handlers"
+LOGGER = "common.exception_handlers"
 
 
 class ExceptionHandlerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.use_case = Mock(spec=CreateLinkUseCase)
+        self.service = Mock(spec=ShortenerService)
         previous_overrides = app.dependency_overrides.copy()
 
         def restore_overrides() -> None:
@@ -27,12 +27,12 @@ class ExceptionHandlerTests(unittest.TestCase):
             app.dependency_overrides.update(previous_overrides)
 
         self.addCleanup(restore_overrides)
-        app.dependency_overrides[get_create_link_use_case] = lambda: self.use_case
+        app.dependency_overrides[get_shortener_service] = lambda: self.service
         # Starlette re-raises unexpected errors after sending their response.
         self.client = self.enterContext(TestClient(app, raise_server_exceptions=False))
 
     def post_failure(self, error: Exception) -> Response:
-        self.use_case.execute.side_effect = error
+        self.service.create_link.side_effect = error
         with self.assertLogs(LOGGER, level="ERROR") as logs:
             response = self.client.post(
                 "/short", json={"original_url": "https://example.com"}
@@ -40,7 +40,7 @@ class ExceptionHandlerTests(unittest.TestCase):
         self.assertIs(logs.records[0].exc_info[1], error)
         self.assertIsNotNone(logs.records[0].exc_info[2])
         self.assertNotIn(str(error), response.text)
-        self.use_case.execute.assert_awaited_once()
+        self.service.create_link.assert_awaited_once()
         return response
 
     def test_repository_failure_returns_safe_500_and_logs_traceback(self) -> None:
@@ -54,6 +54,26 @@ class ExceptionHandlerTests(unittest.TestCase):
         response = self.post_failure(DatabaseUnavailableError("private connection URL"))
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["detail"]["code"], "DATABASE_UNAVAILABLE")
+
+    def test_redirect_failures_preserve_standard_error_responses(self) -> None:
+        cases = (
+            (
+                DatabaseUnavailableError("private connection"),
+                503,
+                "DATABASE_UNAVAILABLE",
+            ),
+            (LinkRepositoryError("private SQL statement"), 500, "STORAGE_ERROR"),
+        )
+        for error, status, code in cases:
+            with self.subTest(error=type(error).__name__):
+                self.service.get_original_url.reset_mock()
+                self.service.get_original_url.side_effect = error
+                with self.assertLogs(LOGGER, level="ERROR"):
+                    response = self.client.get("/get_original_url/abc")
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json()["detail"]["code"], code)
+                self.assertNotIn(str(error), response.text)
+                self.service.get_original_url.assert_awaited_once_with("abc")
 
     def test_clock_rollback_returns_503(self) -> None:
         response = self.post_failure(ClockMovedBackwardsError("private clock details"))
@@ -88,7 +108,7 @@ class ExceptionHandlerTests(unittest.TestCase):
                 def failing_dependency(error):
                     raise error
 
-                app.dependency_overrides[get_create_link_use_case] = partial(
+                app.dependency_overrides[get_shortener_service] = partial(
                     failing_dependency, error
                 )
                 with self.assertLogs(LOGGER, level="ERROR") as logs:
@@ -99,7 +119,7 @@ class ExceptionHandlerTests(unittest.TestCase):
                 self.assertEqual(response.json()["detail"]["code"], code)
                 self.assertNotIn(str(error), response.text)
                 self.assertIs(logs.records[0].exc_info[1], error)
-                self.use_case.execute.assert_not_called()
+                self.service.create_link.assert_not_called()
 
     def test_validation_errors_include_locations_without_echoing_input(self) -> None:
         cases = (
@@ -118,7 +138,7 @@ class ExceptionHandlerTests(unittest.TestCase):
                     self.assertEqual(set(issue), {"location", "code", "message"})
                     self.assertEqual(issue["location"][:2], ["body", "original_url"])
                 self.assertNotIn("private-input", response.text)
-                self.use_case.execute.assert_not_called()
+                self.service.create_link.assert_not_called()
 
     def test_malformed_json_uses_validation_envelope(self) -> None:
         response = self.client.post(
@@ -128,10 +148,10 @@ class ExceptionHandlerTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["detail"]["code"], "VALIDATION_ERROR")
-        self.use_case.execute.assert_not_called()
+        self.service.create_link.assert_not_called()
 
     def test_response_validation_failure_is_internal_error(self) -> None:
-        self.use_case.execute.return_value = {"private": "invalid response"}
+        self.service.create_link.return_value = {"private": "invalid response"}
         with self.assertLogs(LOGGER, level="ERROR") as logs:
             response = self.client.post(
                 "/short", json={"original_url": "https://example.com"}

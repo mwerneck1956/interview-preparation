@@ -5,9 +5,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from infrastructure.database.health import SqlAlchemyDatabaseHealthChecker
+from health.dependencies import get_database_health_checker
+from health.services import SqlAlchemyDatabaseHealthChecker
 from main import app
-from presentation.dependencies import get_database_health_checker
 
 
 class DatabaseHealthTests(unittest.TestCase):
@@ -40,7 +40,7 @@ class DatabaseHealthTests(unittest.TestCase):
         self.engine.connect.side_effect = OperationalError(
             None, None, Exception("connection password should not be exposed")
         )
-        with self.assertLogs("presentation.exception_handlers", level="ERROR"):
+        with self.assertLogs("common.exception_handlers", level="ERROR"):
             response = self.client.get("/health")
         self.assertEqual(response.status_code, 503)
         self.assertEqual(
@@ -58,14 +58,14 @@ class DatabaseHealthTests(unittest.TestCase):
         self.connection.scalar.side_effect = OperationalError(
             None, None, Exception("connection lost during query")
         )
-        with self.assertLogs("presentation.exception_handlers", level="ERROR"):
+        with self.assertLogs("common.exception_handlers", level="ERROR"):
             response = self.client.get("/health")
         self.assertEqual(response.status_code, 503)
         self.engine.connect.return_value.__aexit__.assert_awaited_once()
 
     def test_unexpected_query_result_returns_503(self) -> None:
         self.connection.scalar.return_value = None
-        with self.assertLogs("presentation.exception_handlers", level="ERROR"):
+        with self.assertLogs("common.exception_handlers", level="ERROR"):
             response = self.client.get("/health")
         self.assertEqual(response.status_code, 503)
 

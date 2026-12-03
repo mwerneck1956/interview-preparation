@@ -6,12 +6,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from domain.exceptions import (
+from common.exceptions import (
     DatabaseUnavailableError,
     IdGenerationUnavailableError,
     LinkRepositoryError,
 )
-from presentation.schema import ErrorDetail, ErrorResponse, ValidationIssue
+from common.schemas import ErrorDetail, ErrorResponse, ValidationIssue
 
 logger = logging.getLogger(__name__)
 

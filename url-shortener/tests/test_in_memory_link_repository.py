@@ -1,9 +1,7 @@
 import unittest
 
-from domain.entities.link import Link
-from domain.value_objects.short_code import ShortCode
-from domain.value_objects.url import URL
-from infrastructure.repositories.in_memory_link_repository import InMemoryLinkRepository
+from shortener.in_memory_repository import InMemoryLinkRepository
+from shortener.schemas import Link
 
 
 class InMemoryLinkRepositoryTests(unittest.IsolatedAsyncioTestCase):
@@ -14,10 +12,10 @@ class InMemoryLinkRepositoryTests(unittest.IsolatedAsyncioTestCase):
         link = Link(original_url="https://example.com/path", short_code="abc")
         await self.repository.save(link)
         self.assertEqual(
-            await self.repository.get_original_url(ShortCode("abc")),
-            URL(link.original_url),
+            await self.repository.get_original_url("abc"),
+            link.original_url,
         )
-        self.assertIsNone(await self.repository.get_original_url(ShortCode("ABC")))
+        self.assertIsNone(await self.repository.get_original_url("ABC"))
 
     async def test_saved_link_can_be_retrieved(self) -> None:
         link = Link(original_url="https://example.com", short_code="abc")
