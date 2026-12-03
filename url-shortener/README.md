@@ -1,7 +1,8 @@
 # URL shortener
 
 Projeto de estudo em Python com FastAPI e separação entre domínio, aplicação e
-infraestrutura.
+infraestrutura. O fluxo de persistência usa `async`/`await`, SQLAlchemy async e
+psycopg 3.
 
 ## Instalação e banco de dados
 
@@ -56,7 +57,15 @@ http://127.0.0.1:8000/docs.
 Os links são salvos no PostgreSQL e sobrevivem a reinícios da API. O gerador
 Snowflake é reutilizado entre requisições no mesmo processo. Use um único processo
 com `SNOWFLAKE_WORKER_ID=0` para desenvolvimento local; processos adicionais
-precisam de IDs exclusivos. Ainda não existe rota de redirecionamento.
+precisam de IDs exclusivos.
+
+`GET /get_original_url/{short_code}` consulta a URL original com `await` e retorna
+um redirect `302` para ela. Códigos inexistentes retornam `404` com o envelope
+padronizado de erro.
+
+```sh
+curl -i http://127.0.0.1:8000/get_original_url/SEU_CODIGO
+```
 
 ```sh
 curl -i http://127.0.0.1:8000/health
@@ -114,8 +123,17 @@ Decisão: [ADR 0004](docs/adr/0004-standardized-exception-handling.md).
 O esquema é gerenciado pelo Alembic; a API não cria tabelas automaticamente.
 A migração inicial cria `links` com UUID como chave primária, URL original em
 texto e `short_code` de até 11 caracteres com unicidade sensível a maiúsculas.
-O repositório usa SQLAlchemy com psycopg 3, uma sessão por operação e rollback
-automático em caso de falha.
+O repositório usa `AsyncEngine`, `async_sessionmaker` e `AsyncSession` do
+SQLAlchemy com psycopg 3, uma sessão por operação e rollback automático em caso
+de falha. Sessões não são compartilhadas entre tarefas concorrentes. O
+healthcheck também aguarda a consulta com `await`, e o lifespan aguarda o
+fechamento do pool no encerramento da API.
+
+A dependência `sqlalchemy[asyncio]` instala o suporte necessário, incluindo
+`greenlet`. As URLs de conexão continuam iguais; `create_async_engine` seleciona
+o modo assíncrono do psycopg. As migrações online usam esse engine e executam os
+callbacks do Alembic via `run_sync`; os arquivos de migração continuam com
+`def upgrade()` e `def downgrade()`.
 
 ```sh
 uv run alembic current
@@ -131,6 +149,8 @@ Testes isolados, sem precisar de banco:
 
 ```sh
 uv run python -m unittest discover -s tests -v
+uv run ruff check .
+uv run ruff format --check .
 ```
 
 Para executar também os testes de integração com PostgreSQL:
@@ -142,7 +162,12 @@ TEST_DATABASE_URL=postgresql+psycopg://url_shortener:url_shortener@localhost:543
 
 Os testes de integração criam e removem um schema exclusivo, sem alterar as
 tabelas da aplicação. Precisam de permissão para criar schemas e validam
-persistência, unicidade, rollback, migrações de ida/volta e as rotas reais.
+persistência, unicidade, rollback, operações concorrentes, migrações de ida/volta
+e as rotas reais. Usam `IsolatedAsyncioTestCase` e HTTPX `AsyncClient` para manter
+as consultas e as requisições no mesmo event loop. `make test` executa a mesma
+suíte; `make lint` e `make format` usam Ruff, instalado pelo grupo `dev` do uv.
+
+Decisão: [ADR 0005](docs/adr/0005-async-database-access.md).
 
 ## Geração de short_code
 
@@ -152,19 +177,31 @@ o inteiro completo para Base62, salva o link e o retorna. O UUID da entidade
 continua sendo gerado independentemente.
 
 ```python
+import asyncio
+
 from application.use_cases.create_link import CreateLinkUseCase
 from domain.value_objects.url import URL
 from infrastructure.id_generators.snowflake import SnowflakeIdGenerator
 from infrastructure.repositories.in_memory_link_repository import InMemoryLinkRepository
 
-# Crie uma vez por processo e reutilize o gerador entre chamadas.
-repository = InMemoryLinkRepository()
-generator = SnowflakeIdGenerator(worker_id=0)
-use_case = CreateLinkUseCase(repository, generator)
-link = use_case.execute(URL("https://example.com"))
-print(link.short_code)
+
+async def main() -> None:
+    # Crie uma vez por processo e reutilize o gerador entre chamadas.
+    repository = InMemoryLinkRepository()
+    generator = SnowflakeIdGenerator(worker_id=0)
+    use_case = CreateLinkUseCase(repository, generator)
+    link = await use_case.execute(URL("https://example.com"))
+    print(link.short_code)
+
+
+asyncio.run(main())
 ```
 
+- Os casos de uso e métodos dos repositórios devem ser chamados com `await`,
+  inclusive no adaptador em memória. Validações, codificação Base62 e fábricas
+  de dependências continuam síncronas porque não fazem I/O. O gerador Snowflake
+  continua seguro entre threads; o caso de uso o chama via `asyncio.to_thread`
+  para que suas esperas e seu lock não bloqueiem o event loop.
 - Cada processo gerador precisa de um `worker_id` exclusivo entre 0 e 1023,
   inclusive quando há vários workers do Uvicorn. O exemplo com `0` pressupõe
   um único processo. Não crie um gerador novo por requisição.
@@ -189,6 +226,6 @@ Decisões arquiteturais: [ADR 0001](docs/adr/0001-snowflake-short-codes.md),
 [ADR 0002](docs/adr/0002-in-memory-link-repository.md) e
 [ADR 0003](docs/adr/0003-postgresql-sqlalchemy-alembic.md).
 
-Referências: [SQLAlchemy — sessões](https://docs.sqlalchemy.org/en/20/orm/session_basics.html),
-[Alembic — migrações](https://alembic.sqlalchemy.org/en/latest/tutorial.html) e
+Referências: [SQLAlchemy — asyncio](https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html),
+[Alembic — asyncio](https://alembic.sqlalchemy.org/en/latest/cookbook.html#using-asyncio-with-alembic) e
 [imagem oficial do PostgreSQL](https://hub.docker.com/_/postgres).

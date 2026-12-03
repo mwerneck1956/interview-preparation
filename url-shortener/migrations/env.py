@@ -1,11 +1,12 @@
+import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import Connection, create_engine, pool
+from sqlalchemy import Connection, pool
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from infrastructure.database.config import get_database_url
 from infrastructure.database.models import Base
-
 
 config = context.config
 if config.config_file_name is not None:
@@ -36,22 +37,26 @@ def migrate(connection: Connection) -> None:
         context.run_migrations()
 
 
-def run_migrations_online() -> None:
-    # Allows callers/tests to run migrations on an explicitly supplied connection.
-    if connection := config.attributes.get("connection"):
-        migrate(connection)
-        return
-
-    engine = create_engine(
+async def run_async_migrations() -> None:
+    engine = create_async_engine(
         get_database_url(),
         poolclass=pool.NullPool,
         connect_args={"connect_timeout": 3},
     )
     try:
-        with engine.connect() as connection:
-            migrate(connection)
+        async with engine.connect() as connection:
+            await connection.run_sync(migrate)
     finally:
-        engine.dispose()
+        await engine.dispose()
+
+
+def run_migrations_online() -> None:
+    # Async callers can inject a connection through AsyncConnection.run_sync().
+    connection = config.attributes.get("connection")
+    if connection is not None:
+        migrate(connection)
+    else:
+        asyncio.run(run_async_migrations())
 
 
 if context.is_offline_mode():

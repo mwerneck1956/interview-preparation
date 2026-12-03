@@ -1,14 +1,18 @@
 from functools import lru_cache
 
-from sqlalchemy import Engine, create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from infrastructure.database.config import get_database_url
 
 
 @lru_cache
-def get_engine() -> Engine:
-    return create_engine(
+def get_engine() -> AsyncEngine:
+    return create_async_engine(
         get_database_url(),
         pool_pre_ping=True,
         pool_timeout=3,
@@ -17,10 +21,10 @@ def get_engine() -> Engine:
 
 
 @lru_cache
-def get_session_factory() -> sessionmaker[Session]:
-    return sessionmaker(bind=get_engine())
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(bind=get_engine(), expire_on_commit=False)
 
 
-def dispose_engine() -> None:
+async def dispose_engine() -> None:
     if get_engine.cache_info().currsize:
-        get_engine().dispose()
+        await get_engine().dispose()

@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import Depends
 
 from application.use_cases.create_link import CreateLinkUseCase
+from application.use_cases.get_original_url import GetOriginalUrlUseCase
 from domain.repositories.link_repository import LinkRepository
 from domain.services.database_health_checker import DatabaseHealthChecker
 from domain.services.id_generator import IdGenerator
@@ -39,4 +40,15 @@ def get_create_link_use_case(
 CreateLinkUseCaseDep = Annotated[CreateLinkUseCase, Depends(get_create_link_use_case)]
 DatabaseHealthCheckerDep = Annotated[
     DatabaseHealthChecker, Depends(get_database_health_checker)
+]
+
+
+def get_get_original_url_use_case(
+    repository: Annotated[LinkRepository, Depends(get_link_repository)],
+) -> GetOriginalUrlUseCase:
+    return GetOriginalUrlUseCase(repository)
+
+
+GetOriginalUrlUseCaseDep = Annotated[
+    GetOriginalUrlUseCase, Depends(get_get_original_url_use_case)
 ]

@@ -1,14 +1,15 @@
-from sqlalchemy import Engine, text
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 
 class SqlAlchemyDatabaseHealthChecker:
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
 
-    def is_healthy(self) -> bool:
+    async def is_healthy(self) -> bool:
         try:
-            with self._engine.connect() as connection:
-                return connection.scalar(text("SELECT 1")) == 1
+            async with self._engine.connect() as connection:
+                return await connection.scalar(text("SELECT 1")) == 1
         except SQLAlchemyError:
             return False

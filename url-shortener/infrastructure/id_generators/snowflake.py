@@ -4,7 +4,6 @@ from time import sleep, time_ns
 
 from domain.exceptions import IdGenerationUnavailableError
 
-
 # 2025-01-01T00:00:00Z. All generators must use the same epoch.
 DEFAULT_EPOCH_MS = 1735689600000
 TIMESTAMP_BITS = 41

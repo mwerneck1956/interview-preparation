@@ -1,6 +1,8 @@
+import asyncio
+import unittest
 from concurrent.futures import ThreadPoolExecutor
 from itertools import chain, repeat
-import unittest
+from threading import Event
 from unittest.mock import patch
 from uuid import UUID
 
@@ -8,14 +10,15 @@ from application.encoding.base62 import ALPHABET, to_base62
 from application.use_cases.create_link import CreateLinkUseCase
 from domain.entities.link import Link
 from domain.repositories.link_repository import LinkRepository
+from domain.value_objects.short_code import ShortCode
 from domain.value_objects.url import URL
 from infrastructure.id_generators.snowflake import (
-    ClockMovedBackwardsError,
     DEFAULT_EPOCH_MS,
     MAX_SEQUENCE,
     MAX_WORKER_ID,
-    SnowflakeIdGenerator,
     TIMESTAMP_BITS,
+    ClockMovedBackwardsError,
+    SnowflakeIdGenerator,
 )
 
 
@@ -23,8 +26,14 @@ class InMemoryLinkRepository(LinkRepository):
     def __init__(self) -> None:
         self.links: list[Link] = []
 
-    def save(self, link: Link) -> None:
+    async def save(self, link: Link) -> None:
         self.links.append(link)
+
+    async def get_original_url(self, short_code: ShortCode) -> URL | None:
+        for link in self.links:
+            if link.short_code == str(short_code):
+                return URL(link.original_url)
+        return None
 
 
 class FixedIdGenerator:
@@ -35,8 +44,14 @@ class FixedIdGenerator:
 class Base62Tests(unittest.TestCase):
     def test_known_values(self) -> None:
         cases = (
-            (0, "0"), (9, "9"), (10, "a"), (35, "z"),
-            (36, "A"), (61, "Z"), (62, "10"), (3844, "100"),
+            (0, "0"),
+            (9, "9"),
+            (10, "a"),
+            (35, "z"),
+            (36, "A"),
+            (61, "Z"),
+            (62, "10"),
+            (3844, "100"),
         )
         for value, expected in cases:
             with self.subTest(value=value):
@@ -92,11 +107,13 @@ class SnowflakeTests(unittest.TestCase):
         sleep.assert_called_once()
 
     def test_clock_rollback_rejects_ids_and_recovers_without_duplicates(self) -> None:
-        ticks = iter([
-            DEFAULT_EPOCH_MS + 10,
-            DEFAULT_EPOCH_MS + 9,
-            DEFAULT_EPOCH_MS + 10,
-        ])
+        ticks = iter(
+            [
+                DEFAULT_EPOCH_MS + 10,
+                DEFAULT_EPOCH_MS + 9,
+                DEFAULT_EPOCH_MS + 10,
+            ]
+        )
         generator = SnowflakeIdGenerator(1, clock_ms=lambda: next(ticks))
         first = generator.next_id()
         with self.assertRaises(ClockMovedBackwardsError):
@@ -105,10 +122,12 @@ class SnowflakeTests(unittest.TestCase):
 
     @patch("infrastructure.id_generators.snowflake.sleep")
     def test_clock_rollback_while_waiting_does_not_reset_sequence(self, sleep) -> None:
-        ticks = iter(chain(
-            repeat(DEFAULT_EPOCH_MS + 10, 4097),
-            [DEFAULT_EPOCH_MS + 9, DEFAULT_EPOCH_MS + 11],
-        ))
+        ticks = iter(
+            chain(
+                repeat(DEFAULT_EPOCH_MS + 10, 4097),
+                [DEFAULT_EPOCH_MS + 9, DEFAULT_EPOCH_MS + 11],
+            )
+        )
         generator = SnowflakeIdGenerator(1, clock_ms=lambda: next(ticks))
         ids = [generator.next_id() for _ in range(4096)]
         with self.assertRaises(ClockMovedBackwardsError):
@@ -153,41 +172,66 @@ class SnowflakeTests(unittest.TestCase):
         self.assertEqual(value, (1 << 63) - 1)
 
 
-class CreateLinkTests(unittest.TestCase):
-    def test_encodes_saves_and_returns_link(self) -> None:
+class CreateLinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_waiting_for_an_id_does_not_block_the_event_loop(self) -> None:
+        entered = Event()
+        release = Event()
+
+        class WaitingIdGenerator:
+            def next_id(self) -> int:
+                entered.set()
+                if not release.wait(timeout=2):
+                    raise TimeoutError("The event loop did not release ID generation")
+                return 62
+
+        repository = InMemoryLinkRepository()
+        use_case = CreateLinkUseCase(repository, WaitingIdGenerator())
+        task = asyncio.create_task(use_case.execute(URL("https://example.com")))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+            self.assertFalse(task.done())
+            self.assertEqual(repository.links, [])
+        finally:
+            release.set()
+            link = await task
+        self.assertEqual(repository.links, [link])
+
+    async def test_encodes_saves_and_returns_link(self) -> None:
         repository = InMemoryLinkRepository()
         use_case = CreateLinkUseCase(repository, FixedIdGenerator())
-        link = use_case.execute(URL("https://example.com/path"))
+        link = await use_case.execute(URL("https://example.com/path"))
         self.assertEqual(link.short_code, "10")
         self.assertEqual(link.original_url, "https://example.com/path")
         self.assertIsInstance(link.id, UUID)
         self.assertEqual(repository.links, [link])
         self.assertIs(repository.links[0], link)
 
-    def test_real_generator_produces_distinct_short_codes(self) -> None:
+    async def test_real_generator_produces_distinct_short_codes(self) -> None:
         repository = InMemoryLinkRepository()
         generator = SnowflakeIdGenerator(0, clock_ms=lambda: DEFAULT_EPOCH_MS + 1)
         use_case = CreateLinkUseCase(repository, generator)
-        links = [use_case.execute(URL("https://example.com")) for _ in range(2)]
+        links = [await use_case.execute(URL("https://example.com")) for _ in range(2)]
         self.assertNotEqual(links[0].short_code, links[1].short_code)
         self.assertEqual(repository.links, links)
 
-    def test_generation_error_does_not_save_link(self) -> None:
+    async def test_generation_error_does_not_save_link(self) -> None:
         repository = InMemoryLinkRepository()
         generator = SnowflakeIdGenerator(0, clock_ms=lambda: DEFAULT_EPOCH_MS - 1)
         use_case = CreateLinkUseCase(repository, generator)
         with self.assertRaises(ValueError):
-            use_case.execute(URL("https://example.com"))
+            await use_case.execute(URL("https://example.com"))
         self.assertEqual(repository.links, [])
 
-    def test_repository_errors_are_propagated(self) -> None:
+    async def test_repository_errors_are_propagated(self) -> None:
         repository = InMemoryLinkRepository()
         use_case = CreateLinkUseCase(repository, FixedIdGenerator())
-        with patch.object(
-            repository, "save", side_effect=RuntimeError("Storage unavailable")
+        with (
+            patch.object(
+                repository, "save", side_effect=RuntimeError("Storage unavailable")
+            ),
+            self.assertRaisesRegex(RuntimeError, "Storage unavailable"),
         ):
-            with self.assertRaisesRegex(RuntimeError, "Storage unavailable"):
-                use_case.execute(URL("https://example.com"))
+            await use_case.execute(URL("https://example.com"))
 
 
 if __name__ == "__main__":

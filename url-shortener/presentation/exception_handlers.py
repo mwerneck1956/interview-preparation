@@ -1,5 +1,5 @@
-from http import HTTPStatus
 import logging
+from http import HTTPStatus
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -12,7 +12,6 @@ from domain.exceptions import (
     LinkRepositoryError,
 )
 from presentation.schema import ErrorDetail, ErrorResponse, ValidationIssue
-
 
 logger = logging.getLogger(__name__)
 

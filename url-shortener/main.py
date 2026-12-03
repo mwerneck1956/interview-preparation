@@ -3,12 +3,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from domain.entities.link import Link
 from domain.exceptions import DatabaseUnavailableError
 from infrastructure.database.session import dispose_engine
-from presentation.dependencies import CreateLinkUseCaseDep, DatabaseHealthCheckerDep
+from presentation.dependencies import DatabaseHealthCheckerDep
 from presentation.exception_handlers import register_exception_handlers
-from presentation.schema import CreateLinkRequest, ErrorResponse
+from presentation.http.routers.shortener import router as shortener_router
+from presentation.schema import ErrorResponse
 
 
 @asynccontextmanager
@@ -16,7 +16,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        dispose_engine()
+        await dispose_engine()
 
 
 app = FastAPI(
@@ -27,6 +27,8 @@ app = FastAPI(
         503: {"model": ErrorResponse, "description": "Serviço indisponível"},
     },
 )
+
+app.include_router(shortener_router)
 register_exception_handlers(app)
 
 
@@ -36,12 +38,7 @@ async def root() -> dict[str, str]:
 
 
 @app.get("/health")
-def health(checker: DatabaseHealthCheckerDep) -> dict[str, str]:
-    if not checker.is_healthy():
+async def health(checker: DatabaseHealthCheckerDep) -> dict[str, str]:
+    if not await checker.is_healthy():
         raise DatabaseUnavailableError("Database health query failed")
     return {"status": "ok", "database": "up"}
-
-
-@app.post("/short", status_code=201)
-def short_url(link: CreateLinkRequest, use_case: CreateLinkUseCaseDep) -> Link:
-    return use_case.execute(link.original_url)

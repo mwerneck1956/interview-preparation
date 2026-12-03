@@ -1,5 +1,6 @@
 from urllib.parse import urlparse
-from pydantic import RootModel, ConfigDict, field_validator
+
+from pydantic import ConfigDict, RootModel, field_validator
 
 
 class URL(RootModel[str]):

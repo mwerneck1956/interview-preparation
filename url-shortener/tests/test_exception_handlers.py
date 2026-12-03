@@ -1,4 +1,5 @@
 import unittest
+from functools import partial
 from unittest.mock import Mock
 
 from fastapi import FastAPI, HTTPException
@@ -12,7 +13,6 @@ from infrastructure.id_generators.snowflake import ClockMovedBackwardsError
 from main import app
 from presentation.dependencies import get_create_link_use_case
 from presentation.exception_handlers import register_exception_handlers
-
 
 LOGGER = "presentation.exception_handlers"
 
@@ -40,6 +40,7 @@ class ExceptionHandlerTests(unittest.TestCase):
         self.assertIs(logs.records[0].exc_info[1], error)
         self.assertIsNotNone(logs.records[0].exc_info[2])
         self.assertNotIn(str(error), response.text)
+        self.use_case.execute.assert_awaited_once()
         return response
 
     def test_repository_failure_returns_safe_500_and_logs_traceback(self) -> None:
@@ -62,12 +63,15 @@ class ExceptionHandlerTests(unittest.TestCase):
     def test_unexpected_error_returns_generic_500(self) -> None:
         response = self.post_failure(RuntimeError("private unexpected failure"))
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json(), {
-            "detail": {
-                "code": "INTERNAL_ERROR",
-                "message": "Ocorreu um erro interno.",
-            }
-        })
+        self.assertEqual(
+            response.json(),
+            {
+                "detail": {
+                    "code": "INTERNAL_ERROR",
+                    "message": "Ocorreu um erro interno.",
+                }
+            },
+        )
 
     def test_dependency_failures_are_handled_before_route_execution(self) -> None:
         cases = (
@@ -80,10 +84,13 @@ class ExceptionHandlerTests(unittest.TestCase):
         )
         for error, status, code in cases:
             with self.subTest(error=type(error).__name__):
-                def failing_dependency():
+
+                def failing_dependency(error):
                     raise error
 
-                app.dependency_overrides[get_create_link_use_case] = failing_dependency
+                app.dependency_overrides[get_create_link_use_case] = partial(
+                    failing_dependency, error
+                )
                 with self.assertLogs(LOGGER, level="ERROR") as logs:
                     response = self.client.post(
                         "/short", json={"original_url": "https://example.com"}
@@ -115,7 +122,8 @@ class ExceptionHandlerTests(unittest.TestCase):
 
     def test_malformed_json_uses_validation_envelope(self) -> None:
         response = self.client.post(
-            "/short", content='{"original_url":',
+            "/short",
+            content='{"original_url":',
             headers={"Content-Type": "application/json"},
         )
         self.assertEqual(response.status_code, 422)
@@ -172,32 +180,41 @@ class HttpExceptionHandlerTests(unittest.TestCase):
         )
         for status, headers in cases:
             with self.subTest(status=status):
-                client = self.client_for_error(HTTPException(
-                    status_code=status, detail="Public explanation", headers=headers
-                ))
+                client = self.client_for_error(
+                    HTTPException(
+                        status_code=status, detail="Public explanation", headers=headers
+                    )
+                )
                 response = client.get("/failure")
                 self.assertEqual(response.status_code, status)
-                self.assertEqual(response.json()["detail"], {
-                    "code": f"HTTP_{status}", "message": "Public explanation"
-                })
+                self.assertEqual(
+                    response.json()["detail"],
+                    {"code": f"HTTP_{status}", "message": "Public explanation"},
+                )
                 for name, value in headers.items():
                     self.assertEqual(response.headers[name], value)
 
     def test_explicit_public_code_is_preserved_without_arbitrary_data(self) -> None:
-        client = self.client_for_error(HTTPException(status_code=400, detail={
-            "code": "INVALID_OPERATION",
-            "message": "Public message",
-            "private": "should be discarded",
-        }))
+        client = self.client_for_error(
+            HTTPException(
+                status_code=400,
+                detail={
+                    "code": "INVALID_OPERATION",
+                    "message": "Public message",
+                    "private": "should be discarded",
+                },
+            )
+        )
         response = client.get("/failure")
-        self.assertEqual(response.json(), {
-            "detail": {"code": "INVALID_OPERATION", "message": "Public message"}
-        })
+        self.assertEqual(
+            response.json(),
+            {"detail": {"code": "INVALID_OPERATION", "message": "Public message"}},
+        )
 
     def test_http_server_error_does_not_expose_detail(self) -> None:
-        client = self.client_for_error(HTTPException(
-            status_code=500, detail="private SQL and password"
-        ))
+        client = self.client_for_error(
+            HTTPException(status_code=500, detail="private SQL and password")
+        )
         with self.assertLogs(LOGGER, level="ERROR"):
             response = client.get("/failure")
         self.assertEqual(response.status_code, 500)

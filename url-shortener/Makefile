@@ -7,7 +7,7 @@ install:
 	uv sync
 
 test:
-	uv run pytest
+	uv run python -m unittest discover -s tests -v
 
 lint:
 	uv run ruff check .

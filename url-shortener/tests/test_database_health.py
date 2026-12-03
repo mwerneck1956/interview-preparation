@@ -2,8 +2,8 @@ import unittest
 from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from infrastructure.database.health import SqlAlchemyDatabaseHealthChecker
 from main import app
@@ -12,8 +12,9 @@ from presentation.dependencies import get_database_health_checker
 
 class DatabaseHealthTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.engine = MagicMock(spec=Engine)
-        self.connection = self.engine.connect.return_value.__enter__.return_value
+        self.engine = MagicMock(spec=AsyncEngine)
+        self.connection = MagicMock(spec=AsyncConnection)
+        self.engine.connect.return_value.__aenter__.return_value = self.connection
         self.checker = SqlAlchemyDatabaseHealthChecker(self.engine)
         previous_overrides = app.dependency_overrides.copy()
 
@@ -30,10 +31,10 @@ class DatabaseHealthTests(unittest.TestCase):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok", "database": "up"})
-        self.connection.scalar.assert_called_once()
+        self.connection.scalar.assert_awaited_once()
         query = self.connection.scalar.call_args.args[0]
         self.assertEqual(str(query), "SELECT 1")
-        self.engine.connect.return_value.__exit__.assert_called_once()
+        self.engine.connect.return_value.__aexit__.assert_awaited_once()
 
     def test_connection_failure_returns_503_without_driver_details(self) -> None:
         self.engine.connect.side_effect = OperationalError(
@@ -42,12 +43,15 @@ class DatabaseHealthTests(unittest.TestCase):
         with self.assertLogs("presentation.exception_handlers", level="ERROR"):
             response = self.client.get("/health")
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json(), {
-            "detail": {
-                "code": "DATABASE_UNAVAILABLE",
-                "message": "Banco de dados temporariamente indisponível.",
-            }
-        })
+        self.assertEqual(
+            response.json(),
+            {
+                "detail": {
+                    "code": "DATABASE_UNAVAILABLE",
+                    "message": "Banco de dados temporariamente indisponível.",
+                }
+            },
+        )
         self.assertNotIn("password", response.text)
 
     def test_query_failure_returns_503(self) -> None:
@@ -57,7 +61,7 @@ class DatabaseHealthTests(unittest.TestCase):
         with self.assertLogs("presentation.exception_handlers", level="ERROR"):
             response = self.client.get("/health")
         self.assertEqual(response.status_code, 503)
-        self.engine.connect.return_value.__exit__.assert_called_once()
+        self.engine.connect.return_value.__aexit__.assert_awaited_once()
 
     def test_unexpected_query_result_returns_503(self) -> None:
         self.connection.scalar.return_value = None

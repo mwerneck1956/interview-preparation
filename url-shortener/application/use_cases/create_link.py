@@ -1,3 +1,5 @@
+from asyncio import to_thread
+
 from application.encoding.base62 import to_base62
 from domain.entities.link import Link
 from domain.repositories.link_repository import LinkRepository
@@ -14,10 +16,12 @@ class CreateLinkUseCase:
         self.repository = repository
         self.id_generator = id_generator
 
-    def execute(self, original_url: URL) -> Link:
+    async def execute(self, original_url: URL) -> Link:
+        # Snowflake can wait for the next millisecond while holding a thread lock.
+        identifier = await to_thread(self.id_generator.next_id)
         link = Link(
             original_url=str(original_url),
-            short_code=to_base62(self.id_generator.next_id()),
+            short_code=to_base62(identifier),
         )
-        self.repository.save(link)
+        await self.repository.save(link)
         return link
