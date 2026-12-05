@@ -1,0 +1,2 @@
+- Implementa rota de gerar short link e salvar no postgres
+- Implementar rota de redirect
